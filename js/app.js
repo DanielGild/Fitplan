@@ -1,6 +1,6 @@
 import {
   WEEKDAYS, WEEKDAY_NAMES, parsePlan, summarizePlan, findRecipe, nutritionKeyFor, nutritionKeyLabel,
-  mergePlanText, SECTION_LABELS,
+  mergePlanText, SECTION_LABELS, recipeKey,
 } from './parser.js';
 import { scaleRecipeIngredients } from './scale.js';
 import {
@@ -8,7 +8,8 @@ import {
   formatLong, formatShort, formatMonth, formatDate, fromKey,
 } from './dates.js';
 import {
-  parsed, addPlanVersion, planEntryForDate, currentPlan, trainingFor, nutritionFor, canEdit,
+  parsed, addPlanVersion, planEntryForDate, scheduledPlan, dropScheduledPlans,
+  setMealOverride, recipePref, setRecipePref, swapCandidates, currentPlan, trainingFor, nutritionFor, canEdit,
   toggleExercise, setAllExercises, toggleMeal, setTrainingDay, dayStatus, weekStats,
   addGoalValue, removeGoalValue, numberGoalProgress, habitGoalProgress, emptyState, BACKFILL_DAYS,
 } from './logic.js';
@@ -135,13 +136,47 @@ function viewToday() {
   const t = trainingFor(state, date);
   const nu = nutritionFor(state, date);
   if (!t) {
-    html += '<div class="banner">Für diesen Tag gab es noch keinen Plan.</div>';
+    const sch = scheduledPlan(state, todayKey());
+    html += sch && date < sch.from
+      ? `<div class="banner">📅 Dein Plan startet am <strong>${esc(formatLong(sch.from))}</strong>. Unter „Pläne“ kannst du ihn dir schon ansehen.</div>`
+      : '<div class="banner">Für diesen Tag gab es noch keinen Plan.</div>';
     return html;
   }
 
   html += trainingCard(t, date, editable);
   html += nutritionCard(nu, editable);
   return html;
+}
+
+// --- Einklappen ----------------------------------------------------------------
+// Merkt sich pro Gerät, welche Blöcke zu sind (nicht Teil der Daten/Backups).
+
+const UI_KEY = 'trainingsplan-app.ui';
+const collapsed = (() => {
+  try { return new Set(JSON.parse(localStorage.getItem(UI_KEY))?.collapsed || []); } catch { return new Set(); }
+})();
+const isCollapsed = (key) => collapsed.has(key);
+
+function toggleCollapsed(key) {
+  if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
+  try { localStorage.setItem(UI_KEY, JSON.stringify({ collapsed: [...collapsed] })); } catch { /* egal */ }
+}
+
+const TWISTY = '<span class="twisty" aria-hidden="true">▾</span>';
+
+// Abschnittsüberschrift (Training, Ernährung) zum Antippen
+function sectionHead(key, label, right = '') {
+  const c = isCollapsed(key);
+  return `<button class="section-title toggle ${c ? 'collapsed' : ''}" data-action="toggle-block" data-key="${esc(key)}" aria-expanded="${!c}">
+    <span>${TWISTY}${label}</span>${right ? `<span class="right">${right}</span>` : ''}</button>`;
+}
+
+// Kartenkopf (Mahlzeit, Kochen) zum Antippen
+function cardHead(key, title, meta = '', sub = '') {
+  const c = isCollapsed(key);
+  return `<button class="card-head toggle ${c ? 'collapsed' : ''}" data-action="toggle-block" data-key="${esc(key)}" aria-expanded="${!c}">
+    <span class="head-main"><h3>${TWISTY}${title}</h3>${c && sub ? `<span class="head-sub">${sub}</span>` : ''}</span>
+    ${meta ? `<span class="meta">${meta}</span>` : ''}</button>`;
 }
 
 function trainingSelect(t, date) {
@@ -165,7 +200,9 @@ function trainingCard(t, date, editable) {
   const done = t.exercises.filter((e) => e.done).length;
   const total = t.exercises.length;
   const allDone = total > 0 && done === total;
-  let html = '<div class="section-title">Training</div><div class="card">';
+  const summary = t.rest ? `😴 ${esc(t.title)}` : `${esc(t.title)} · ${done}/${total}${allDone ? ' ✅' : ''}`;
+  if (isCollapsed('training')) return sectionHead('training', 'Training', summary);
+  let html = `${sectionHead('training', 'Training')}<div class="card">`;
   html += `<div class="card-head"><h3>${t.rest ? '😴 ' : ''}${esc(t.title)}${allDone ? ' ✅' : ''}</h3>`;
   if (!t.rest) html += `<span class="meta">${done}/${total}</span>`;
   html += '</div>';
@@ -200,10 +237,12 @@ function trainingCard(t, date, editable) {
 function cookCard(cooking) {
   if (!cooking.length) return '';
   let html = '<div class="card cook">';
-  html += '<div class="card-head"><h3>🍳 Heute kochen</h3></div>';
+  html += cardHead('cook', '🍳 Heute kochen', '', esc(cooking.map((c) => c.text).join(' + ')));
+  if (isCollapsed('cook')) return `${html}</div>`;
   for (const c of cooking) {
     const r = c.recipeData;
-    const sub = [c.portions ? `${fmtNum(c.portions)} Portionen` : '', r?.time, c.note].filter(Boolean).join(' · ');
+    const sub = [c.portions ? `${fmtNum(c.portions)} Portionen` : '', r?.time, c.note,
+      c.pref === 'paused' ? '⏸ pausiert – Plan anpassen?' : ''].filter(Boolean).join(' · ');
     html += r
       ? `<button class="row" data-action="recipe" data-name="${esc(r.name)}" ${c.portions ? `data-portions="${c.portions}"` : ''}>
           <div class="main"><div class="title">${esc(c.text)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div><span class="chev">›</span></button>`
@@ -214,26 +253,48 @@ function cookCard(cooking) {
 
 function nutritionCard(nu, editable) {
   if (!nu || (nu.slots.length === 0 && nu.cooking.length === 0)) return '';
-  let html = `<div class="section-title">Ernährung <span class="right">${esc(nu.title || nu.label)}</span></div>`;
+  const required = nu.slots.filter((s) => !s.optional);
+  const doneCount = required.filter((s) => s.done).length;
+  const dayLabel = esc(nu.title || nu.label);
+  if (isCollapsed('nutrition')) {
+    const all = required.length > 0 && doneCount === required.length;
+    return sectionHead('nutrition', 'Ernährung', `${dayLabel} · ${doneCount}/${required.length}${all ? ' ✅' : ''}`);
+  }
+  let html = sectionHead('nutrition', 'Ernährung', dayLabel);
   html += cookCard(nu.cooking);
+  const candidates = editable ? swapCandidates(state, currentPlanFor(ui.date)) : [];
   for (const s of nu.slots) {
-    html += '<div class="card">';
-    html += `<div class="card-head"><h3>${esc(s.name)}${s.optional ? '<span class="tag">optional</span>' : ''}</h3>${s.done ? '<span class="meta">✅</span>' : ''}</div>`;
-    s.options.forEach((o, i) => {
-      const chosen = s.choice === i;
+    const key = `slot:${s.name}`;
+    const title = `${esc(s.name)}${s.optional ? '<span class="tag">optional</span>' : ''}${s.overridden ? '<span class="tag">getauscht</span>' : ''}`;
+    const sub = s.done ? esc(s.options[s.choice].text) : `${s.visible.length} ${s.visible.length === 1 ? 'Gericht' : 'Gerichte'}`;
+    html += `<div class="card">${cardHead(key, title, s.done ? '✅' : '', sub)}`;
+    if (isCollapsed(key)) { html += '</div>'; continue; }
+    for (const o of s.visible) {
+      const chosen = s.choice === o.idx;
       const r = o.recipeData;
       const facts = r ? [r.kcal ? `${fmtNum(r.kcal)} kcal` : '', r.protein ? `${fmtNum(r.protein)} g Eiweiß` : '', r.time].filter(Boolean).join(' · ') : '';
       html += `
         <div class="row indent ${chosen ? 'done' : ''}">
-          <button class="check ${chosen ? 'on' : ''}" data-action="toggle-meal" data-slot="${esc(s.name)}" data-idx="${i}"
+          <button class="check ${chosen ? 'on' : ''}" data-action="toggle-meal" data-slot="${esc(s.name)}" data-idx="${o.idx}"
             aria-pressed="${chosen}" aria-label="${esc(o.text)} gegessen" ${editable ? '' : 'disabled'}>${CHECK}</button>
           <div class="main">
-            <div class="title">${esc(o.text)}</div>
+            <div class="title">${o.pref === 'fav' ? '<span class="star" title="Favorit">★</span> ' : ''}${esc(o.text)}${o.pref === 'paused' ? '<span class="tag">pausiert</span>' : ''}</div>
             ${facts ? `<div class="sub">${esc(facts)}</div>` : ''}
           </div>
           ${r ? `<button class="info-btn" data-action="recipe" data-name="${esc(r.name)}">Rezept</button>` : ''}
         </div>`;
-    });
+    }
+    if (!s.visible.length) {
+      html += '<div class="row"><div class="main"><div class="sub">Alle Gerichte hier sind pausiert. Wähle unten ein anderes.</div></div></div>';
+    } else if (s.hiddenCount) {
+      html += `<div class="row"><div class="main"><div class="sub">${s.hiddenCount} pausierte${s.hiddenCount === 1 ? 's Gericht' : ' Gerichte'} ausgeblendet</div></div></div>`;
+    }
+    if (editable && candidates.length) {
+      const opts = [`<option value="">${s.overridden ? 'Wie im Plan' : 'Anderes Gericht heute …'}</option>`]
+        .concat(candidates.map((r) => `<option value="${esc(r.name)}" ${s.overridden && recipeKey(s.overridden) === recipeKey(r.name) ? 'selected' : ''}>${r.pref === 'fav' ? '★ ' : ''}${esc(r.name)}</option>`));
+      html += `<div class="card-foot"><select class="inline" data-action="set-meal-override" data-slot="${esc(s.name)}" aria-label="Anderes Gericht für ${esc(s.name)}">${opts.join('')}</select>
+        ${s.overridden ? `<button class="text-btn" style="font-size:15px" data-action="reset-meal" data-slot="${esc(s.name)}">Zurück</button>` : ''}</div>`;
+    }
     html += '</div>';
   }
   const { kcal, protein } = nu.eaten;
@@ -295,39 +356,45 @@ function plansNutrition(plan) {
     if (weekdaysLeft && (plan.nutrition.werktag.length || !hasDays)) keys.push('werktag');
     if (weekendLeft && (plan.nutrition.wochenende.length || !hasDays)) keys.push('wochenende');
   }
-  let html = '';
+  let html = '<div class="section-title">Wochenplan</div><div class="card">';
   for (const key of keys) {
     const slots = plan.nutrition[key];
     const cooking = plan.cooking[key] || [];
     let label = nutritionKeyLabel(key);
     if (key === 'werktag') label = hasDays ? 'Übrige Werktage' : 'Werktag (Mo–Fr)';
     if (key === 'wochenende') label = hasDays ? 'Übriges Wochenende' : 'Wochenende (Sa–So)';
-    const title = plan.nutritionTitles[key];
-    html += `<div class="section-title">${esc(label)}${key === todayKeyN ? '<span class="today-mark">HEUTE</span>' : ''}${title ? `<span class="right">${esc(title)}</span>` : ''}</div>`;
-    if (!slots.length && !cooking.length) { html += '<div class="card pad"><span class="sub">Nichts geplant.</span></div>'; continue; }
-    html += '<div class="card">';
+    const isToday = key === todayKeyN;
+    const subParts = [plan.nutritionTitles[key], cooking.length ? '🍳 Kochtag' : '', `${slots.length} Mahlzeiten`].filter(Boolean);
+    html += `<details class="day" ${isToday ? 'open' : ''}><summary class="row tappable">
+      <div class="main"><div class="title">${esc(label)}${isToday ? '<span class="today-mark">HEUTE</span>' : ''}</div>
+      <div class="sub">${esc(subParts.join(' · '))}</div></div><span class="chev">›</span></summary>`;
+    if (!slots.length && !cooking.length) html += '<div class="ex"><span class="sub">Nichts geplant.</span></div>';
     if (cooking.length) {
-      html += `<div class="row"><div class="main"><div class="title"><strong>🍳 Kochen</strong></div>
-        <div class="sub">${cooking.map((c) => esc(c.text) + (c.portions ? ` (${fmtNum(c.portions)})` : '')).join(' + ')}</div></div></div>`;
+      html += `<div class="ex"><strong>🍳 Kochen</strong>
+        <div class="sub">${cooking.map((c) => esc(c.text) + (c.portions ? ` (${fmtNum(c.portions)})` : '')).join(' + ')}</div></div>`;
     }
     for (const s of slots) {
-      html += `<div class="row"><div class="main"><div class="title"><strong>${esc(s.name)}</strong>${s.optional ? '<span class="tag">optional</span>' : ''}</div>`;
-      html += `<div class="sub">${s.options.map((o) => esc(o.text)).join(' oder ') || '–'}</div></div></div>`;
+      html += `<div class="ex"><strong>${esc(s.name)}</strong>${s.optional ? '<span class="tag">optional</span>' : ''}
+        <div class="sub">${s.options.map((o) => esc(o.text)).join(' oder ') || '–'}</div></div>`;
     }
-    html += '</div>';
+    html += '</details>';
   }
+  html += '</div>';
   return html;
 }
 
 function plansRecipes(plan) {
-  const recipes = Object.values(plan.recipes).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  const rank = (p) => (p === 'fav' ? 0 : p === 'paused' ? 2 : 1);
+  const recipes = Object.values(plan.recipes)
+    .map((r) => ({ ...r, pref: recipePref(state, r.name) }))
+    .sort((a, b) => rank(a.pref) - rank(b.pref) || a.name.localeCompare(b.name, 'de'));
   if (!recipes.length) {
     return '<div class="card empty-state" style="margin-top:16px"><h2>Noch keine Rezepte</h2><p>Rezepte kommen unter „# Rezepte“ in deine Plan-Datei.</p></div>';
   }
   let html = `<div class="section-title">${recipes.length} Rezepte</div><div class="card">`;
   for (const r of recipes) {
     const facts = [r.kcal ? `${fmtNum(r.kcal)} kcal` : '', r.protein ? `${fmtNum(r.protein)} g Eiweiß` : '', r.time].filter(Boolean).join(' · ');
-    html += `<button class="row" data-action="recipe" data-name="${esc(r.name)}"><div class="main"><div class="title">${esc(r.name)}</div>${facts ? `<div class="sub">${esc(facts)}</div>` : ''}</div><span class="chev">›</span></button>`;
+    html += `<button class="row ${r.pref === 'paused' ? 'paused-row' : ''}" data-action="recipe" data-name="${esc(r.name)}"><div class="main"><div class="title">${r.pref === 'fav' ? '<span class="star">★</span> ' : ''}${esc(r.name)}${r.pref === 'paused' ? '<span class="tag">pausiert</span>' : ''}</div>${facts ? `<div class="sub">${esc(facts)}</div>` : ''}</div><span class="chev">›</span></button>`;
   }
   return html + '</div>';
 }
@@ -345,7 +412,13 @@ function recipeHtml(r, portions) {
     r.kcal ? `${fmtNum(r.kcal)} kcal` : '',
     r.protein ? `${fmtNum(r.protein)} g Eiweiß` : '',
   ].filter(Boolean);
+  const pref = recipePref(state, r.name);
   let html = '<div class="recipe">';
+  html += `<div class="pref-bar">
+    <button class="pref-btn ${pref === 'fav' ? 'on fav' : ''}" data-action="recipe-pref" data-value="fav" aria-pressed="${pref === 'fav'}">${pref === 'fav' ? '★ Favorit' : '☆ Favorit'}</button>
+    <button class="pref-btn ${pref === 'paused' ? 'on paused' : ''}" data-action="recipe-pref" data-value="paused" aria-pressed="${pref === 'paused'}">${pref === 'paused' ? '⏸ Pausiert' : '⏸ Pausieren'}</button>
+  </div>`;
+  if (pref === 'paused') html += '<p class="hint" style="margin-top:6px">Pausiert: wird beim Abhaken und in „Anderes Gericht heute“ ausgeblendet. Nochmal tippen zum Aufheben.</p>';
   if (facts.length) html += `<div class="recipe-facts" style="margin-top:14px">${facts.map((f) => `<span>${esc(f)}</span>`).join('')}</div>`;
   if (r.kcal || r.protein) html += '<p class="hint" style="margin-top:0">Nährwerte pro Portion.</p>';
   if (base) {
@@ -593,14 +666,30 @@ Eiweiß: 48 g
 - Training pro Woche | 4
 - Ernährung pro Woche | 5`;
 
+function planSummaryLine(entry) {
+  const s = summarizePlan(parsed(entry.raw));
+  return `<span style="color:var(--muted);font-size:15px">${s.trainingDays} Trainingstage · ${s.meals} Mahlzeiten · ${s.recipes} Rezepte · ${s.goals} Ziele</span>`;
+}
+
+const nextMonday = (today) => addDays(startOfWeek(today), 7);
+
 function openSettings() {
+  const today = todayKey();
   const entry = state.plans.length ? state.plans[state.plans.length - 1] : null;
-  let status = '<div class="card pad"><span style="color:var(--muted)">Noch kein Plan importiert.</span></div>';
-  if (entry) {
-    const s = summarizePlan(parsed(entry.raw));
-    status = `<div class="card pad">Aktiver Plan seit <strong>${esc(formatDate(entry.from))}</strong><br>
-      <span style="color:var(--muted);font-size:15px">${s.trainingDays} Trainingstage · ${s.meals} Mahlzeiten · ${s.recipes} Rezepte · ${s.goals} Ziele</span></div>`;
+  const active = planEntryForDate(state, today);
+  const scheduled = scheduledPlan(state, today);
+  let status = '';
+  if (active) {
+    status += `<div class="card pad">Aktiver Plan seit <strong>${esc(formatDate(active.from))}</strong><br>${planSummaryLine(active)}</div>`;
   }
+  if (scheduled) {
+    status += `<div class="card pad">📅 Geplant ab <strong>${esc(formatLong(scheduled.from))}</strong><br>${planSummaryLine(scheduled)}
+      <div style="margin-top:8px"><button class="text-btn danger" style="font-size:15px" data-action="drop-scheduled">Geplanten Plan verwerfen</button></div></div>`;
+  }
+  if (!status) status = '<div class="card pad"><span style="color:var(--muted)">Noch kein Plan importiert.</span></div>';
+  // Vorschlag fürs Startdatum: heute – oder das Datum eines bereits eingeplanten Plans
+  const defaultFrom = scheduled ? scheduled.from : today;
+  const minFrom = state.plans.length ? addDays(today, -BACKFILL_DAYS) : today;
   openSheet('Einstellungen', `
     <div class="section-title">Plan</div>
     ${status}
@@ -608,9 +697,19 @@ function openSettings() {
     <textarea class="plan" id="plan-text" spellcheck="false" autocapitalize="off" autocomplete="off"
       placeholder="Plan-Text hier einfügen …"></textarea>
     <div id="plan-check"></div>
+    <div class="card" style="margin-top:10px">
+      <div class="row">
+        <label class="main" for="plan-from"><div class="title">Gilt ab</div><div class="sub" id="plan-from-label"></div></label>
+        <input type="date" id="plan-from" class="date-input" value="${defaultFrom}" min="${minFrom}" required>
+      </div>
+      <div class="row" style="gap:16px">
+        <button class="text-btn" style="font-size:15px" data-action="from-today">Heute</button>
+        <button class="text-btn" style="font-size:15px" data-action="from-monday">Nächster Montag</button>
+      </div>
+    </div>
     <div style="margin-top:10px">
-      <button class="btn" id="apply-plan" data-action="apply-plan" disabled>Übernehmen (gilt ab heute)</button>
-      <label class="btn secondary" style="text-align:center">Datei wählen …<input type="file" id="plan-file" accept=".md,.txt,text/plain,text/markdown"></label>
+      <button class="btn" id="apply-plan" data-action="apply-plan" disabled>Übernehmen</button>
+      <label class="btn secondary" style="text-align:center">Datei wählen …<input type="file" id="plan-file"></label>
       ${entry ? '<button class="btn secondary" data-action="edit-current">Aktuellen Plan bearbeiten</button>' : ''}
       <button class="btn secondary" data-action="fill-example">Beispielplan einfügen</button>
     </div>
@@ -629,6 +728,19 @@ function openSettings() {
     <button class="btn danger" data-action="reset">Alle Daten löschen</button>
     <p class="hint" style="text-align:center;margin-top:24px">Fitplan ${APP_VERSION} · Daten nur auf diesem Gerät</p>
   `);
+  updateFromLabel();
+}
+
+function updateFromLabel() {
+  const input = document.getElementById('plan-from');
+  const label = document.getElementById('plan-from-label');
+  const btn = document.getElementById('apply-plan');
+  if (!input || !label) return;
+  const today = todayKey();
+  const from = input.value || today;
+  const d = diffDays(from, today);
+  label.textContent = d === 0 ? 'heute' : d > 0 ? `${formatLong(from)} (in ${d} ${d === 1 ? 'Tag' : 'Tagen'})` : `${formatLong(from)} (rückwirkend)`;
+  if (btn) btn.textContent = d === 0 ? 'Übernehmen (gilt ab heute)' : `Übernehmen (gilt ab ${formatShort(from)})`;
 }
 
 function checkPlanText() {
@@ -658,11 +770,15 @@ function mergedPlanText(text) {
   return mergePlanText(text, last);
 }
 
-function applyPlan(raw) {
+// Gibt das tatsächliche Startdatum zurück.
+function applyPlan(raw, chosenFrom) {
   const today = todayKey();
-  // Beim allerersten Plan: eine Woche rückwirkend, damit man nachtragen kann.
-  const from = state.plans.length ? today : addDays(today, -BACKFILL_DAYS);
+  let from = chosenFrom || today;
+  if (from < addDays(today, -BACKFILL_DAYS)) from = addDays(today, -BACKFILL_DAYS);
+  // Beim allerersten Plan ab heute: eine Woche rückwirkend, damit man nachtragen kann.
+  if (!state.plans.length && from === today) from = addDays(today, -BACKFILL_DAYS);
   commit(addPlanVersion(state, raw, from));
+  return from;
 }
 
 async function fetchExample() {
@@ -716,6 +832,26 @@ document.addEventListener('click', async (ev) => {
       commit(setAllExercises(state, ui.date, t.exercises.map((e) => e.name), el.dataset.value === '1'));
       break;
     }
+    case 'reset-meal':
+      commit(setMealOverride(state, ui.date, el.dataset.slot, null));
+      break;
+    case 'recipe-pref': {
+      const plan = ui.tab === 'today' ? currentPlanFor(ui.date) : currentPlan(state);
+      const r = ui.recipe && findRecipe(plan, ui.recipe.name);
+      if (!r) break;
+      const want = el.dataset.value;
+      const next = recipePref(state, r.name) === want ? null : want;
+      commit(setRecipePref(state, r.name, next));
+      const top = $sheetBody.scrollTop;
+      $sheetBody.innerHTML = recipeHtml(r, ui.recipe.portions);
+      $sheetBody.scrollTop = top;
+      toast(next === 'fav' ? '★ Als Favorit markiert' : next === 'paused' ? 'Pausiert – wird in Auswahlen ausgeblendet' : 'Markierung entfernt');
+      break;
+    }
+    case 'toggle-block':
+      toggleCollapsed(el.dataset.key);
+      render();
+      break;
     case 'toggle-meal':
       haptic();
       commit(toggleMeal(state, ui.date, el.dataset.slot, Number(el.dataset.idx)));
@@ -798,9 +934,26 @@ document.addEventListener('click', async (ev) => {
       document.getElementById('plan-text').focus();
       break;
     case 'apply-plan': {
-      applyPlan(mergedPlanText(document.getElementById('plan-text').value).raw);
+      const chosen = document.getElementById('plan-from').value || todayKey();
+      const from = applyPlan(mergedPlanText(document.getElementById('plan-text').value).raw, chosen);
       closeSheet();
-      toast('Plan übernommen');
+      toast(from > todayKey() ? `Plan gilt ab ${formatLong(from)}` : 'Plan übernommen');
+      break;
+    }
+    case 'from-today':
+    case 'from-monday': {
+      const today = todayKey();
+      document.getElementById('plan-from').value = a === 'from-today' ? today : nextMonday(today);
+      updateFromLabel();
+      break;
+    }
+    case 'drop-scheduled': {
+      const sch = scheduledPlan(state);
+      if (sch && confirm(`Den ab ${formatLong(sch.from)} geplanten Plan verwerfen?`)) {
+        commit(dropScheduledPlans(state));
+        openSettings();
+        toast('Geplanter Plan verworfen');
+      }
       break;
     }
     case 'export':
@@ -821,6 +974,14 @@ document.addEventListener('click', async (ev) => {
 
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
+  if (el.id === 'plan-from') {
+    updateFromLabel();
+    return;
+  }
+  if (el.dataset?.action === 'set-meal-override') {
+    commit(setMealOverride(state, ui.date, el.dataset.slot, el.value || null));
+    return;
+  }
   if (el.dataset?.action === 'set-training-day') {
     commit(setTrainingDay(state, ui.date, el.value || null));
     return;

@@ -156,6 +156,25 @@ button.row:active, .tappable:active { background: var(--fill); }
   padding: 14px 16px 10px;
 }
 .card-head h3 { margin: 0; font-size: 20px; font-weight: 600; }
+
+/* Einklappbare Überschriften */
+button.toggle {
+  width: 100%; border: 0; background: none; color: inherit; font: inherit;
+  text-align: left; cursor: pointer;
+}
+button.section-title.toggle { padding: 0; }
+button.section-title.toggle:active, button.card-head.toggle:active { opacity: 0.6; }
+.twisty {
+  display: inline-block; width: 1.1em; margin-left: -2px;
+  color: var(--muted); transition: transform 0.2s;
+}
+.toggle.collapsed .twisty { transform: rotate(-90deg); }
+.card-head.toggle .head-main { min-width: 0; }
+.card-head.toggle .head-sub {
+  display: block; font-size: 14px; color: var(--muted); margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.card-head.toggle.collapsed { padding-bottom: 14px; }
 .card-head .meta { font-size: 15px; color: var(--muted); white-space: nowrap; }
 .card-foot {
   display: flex; gap: 12px; justify-content: space-between; align-items: center;
@@ -322,6 +341,17 @@ details.day .ex { padding: 8px 16px 8px 32px; font-size: 15px; border-top: 0.5px
 details.day .ex .sub { color: var(--muted); font-size: 14px; }
 .today-mark { color: var(--accent); font-size: 13px; font-weight: 600; margin-left: 6px; }
 
+.star { color: #ff9f0a; }
+.paused-row .title { color: var(--muted); }
+.pref-bar { display: flex; gap: 8px; margin-top: 14px; }
+.pref-btn {
+  flex: 1; border: 0; border-radius: 10px; padding: 9px 10px;
+  background: var(--fill); color: var(--accent); font-size: 15px; font-weight: 600;
+}
+.pref-btn.on.fav { background: color-mix(in srgb, #ff9f0a 22%, var(--card)); color: #ff9f0a; }
+.pref-btn.on.paused { background: color-mix(in srgb, var(--muted) 25%, var(--card)); color: var(--text); }
+.card-foot select.inline { min-width: 0; flex: 1; text-overflow: ellipsis; }
+
 .recipe-facts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .recipe-facts span { background: var(--fill); border-radius: 8px; padding: 4px 10px; font-size: 14px; }
 .recipe ul, .recipe ol { margin: 0; padding: 0 16px 0 36px; }
@@ -358,6 +388,10 @@ textarea.plan {
 .warnings li + li { margin-top: 4px; }
 .ok-box { margin-top: 10px; padding: 10px 14px; background: color-mix(in srgb, var(--ok) 18%, var(--card)); border-radius: var(--radius); font-size: 15px; }
 input[type="file"] { display: none; }
+.date-input {
+  border: 0; border-radius: 8px; background: var(--fill); color: var(--accent);
+  padding: 6px 10px; font-size: 15px; min-height: 34px;
+}
 
 /* --- Toast --------------------------------------------------------------- */
 

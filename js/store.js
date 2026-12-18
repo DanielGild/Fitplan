@@ -41,6 +41,7 @@ export function validate(data) {
     : [];
   s.log = data.log && typeof data.log === 'object' ? data.log : {};
   s.goalValues = data.goalValues && typeof data.goalValues === 'object' ? data.goalValues : {};
+  s.recipePrefs = data.recipePrefs && typeof data.recipePrefs === 'object' ? data.recipePrefs : {};
   return s;
 }
 

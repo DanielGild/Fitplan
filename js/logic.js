@@ -1,13 +1,15 @@
 // Fachlogik: was ist an einem Tag geplant, was ist erledigt, wie steht es um die Ziele.
 // Reine Funktionen über den gespeicherten Zustand – kein DOM, damit testbar.
 
-import { parsePlan, findRecipe, nutritionKeyFor, nutritionKeyLabel, WEEKDAYS } from './parser.js';
+import {
+  parsePlan, findRecipe, nutritionKeyFor, nutritionKeyLabel, recipeKey, WEEKDAYS,
+} from './parser.js';
 import { addDays, diffDays, startOfWeek, todayKey, weekdayKey } from './dates.js';
 
 export const BACKFILL_DAYS = 7;
 
 export function emptyState() {
-  return { version: 1, plans: [], log: {}, goalValues: {} };
+  return { version: 1, plans: [], log: {}, goalValues: {}, recipePrefs: {} };
 }
 
 // --- Pläne -----------------------------------------------------------------
@@ -18,9 +20,10 @@ export function parsed(raw) {
   return parsedCache.get(raw);
 }
 
-// Neuer Plan gilt ab `from` (heute). Ein Plan vom selben Tag wird ersetzt.
+// Neuer Plan gilt ab `from`. Pläne vom selben Tag oder später (z. B. ein früher eingeplanter)
+// werden ersetzt – der zuletzt importierte Plan gilt ab seinem Datum.
 export function addPlanVersion(state, raw, from) {
-  const plans = state.plans.filter((p) => p.from !== from);
+  const plans = state.plans.filter((p) => p.from < from);
   plans.push({ from, raw });
   plans.sort((a, b) => a.from.localeCompare(b.from));
   return { ...state, plans };
@@ -35,6 +38,16 @@ export function planEntryForDate(state, date) {
 export function planForDate(state, date) {
   const e = planEntryForDate(state, date);
   return e ? parsed(e.raw) : null;
+}
+
+// Ein Plan, der erst in der Zukunft startet (oder null).
+export function scheduledPlan(state, today = todayKey()) {
+  const last = state.plans[state.plans.length - 1];
+  return last && last.from > today ? last : null;
+}
+
+export function dropScheduledPlans(state, today = todayKey()) {
+  return { ...state, plans: state.plans.filter((p) => p.from <= today) };
 }
 
 export function currentPlan(state, today = todayKey()) {
@@ -68,16 +81,33 @@ export function nutritionFor(state, date) {
   const plan = planForDate(state, date);
   if (!plan) return null;
   const type = nutritionKeyFor(plan, weekdayKey(date));
-  const meals = dayLog(state, date).meals || {};
-  const cooking = (plan.cooking[type] || []).map((c) => ({ ...c, recipeData: findRecipe(plan, c.recipe) }));
+  const day = dayLog(state, date);
+  const meals = day.meals || {};
+  const overrides = day.mealOverride || {};
+  const cooking = (plan.cooking[type] || []).map((c) => ({
+    ...c, recipeData: findRecipe(plan, c.recipe), pref: recipePref(state, c.recipe),
+  }));
   const slots = plan.nutrition[type].map((s) => {
+    const ov = overrides[s.name];
+    // Getauscht: nur das gewählte Rezept. Sonst die Optionen aus dem Plan.
+    const base = ov ? [{ recipe: ov, text: ov }] : s.options;
+    const options = base.map((o, idx) => ({
+      ...o, idx, recipeData: findRecipe(plan, o.recipe), pref: recipePref(state, o.recipe),
+    }));
     const eaten = meals[s.name];
-    const choice = typeof eaten === 'number' && s.options[eaten] ? eaten : null;
+    const choice = typeof eaten === 'number' && options[eaten] ? eaten : null;
+    // Anzeige: pausierte ausblenden (außer schon gegessen), Favoriten zuerst
+    const visible = options
+      .filter((o) => o.pref !== 'paused' || o.idx === choice)
+      .sort((a, b) => (b.pref === 'fav') - (a.pref === 'fav') || a.idx - b.idx);
     return {
       ...s,
+      overridden: ov || null,
       choice,
       done: choice !== null,
-      options: s.options.map((o) => ({ ...o, recipeData: findRecipe(plan, o.recipe) })),
+      options,
+      visible,
+      hiddenCount: options.length - visible.length,
     };
   });
   let kcal = 0;
@@ -136,6 +166,43 @@ export function toggleMeal(state, date, slotName, optionIndex) {
     else meals[slotName] = optionIndex;
     day.meals = meals;
   });
+}
+
+// Für einen Tag ein anderes Rezept in einer Mahlzeit (null = wie im Plan).
+// Ein vorher abgehaktes Gericht dieser Mahlzeit wird zurückgesetzt.
+export function setMealOverride(state, date, slotName, recipeName) {
+  return withDay(state, date, (day) => {
+    const ov = { ...(day.mealOverride || {}) };
+    if (recipeName) ov[slotName] = recipeName; else delete ov[slotName];
+    day.mealOverride = ov;
+    const meals = { ...(day.meals || {}) };
+    delete meals[slotName];
+    day.meals = meals;
+  });
+}
+
+// --- Rezept-Vorlieben (gelten für alle Tage) --------------------------------------
+
+export function recipePref(state, name) {
+  if (!name) return null;
+  return (state.recipePrefs || {})[recipeKey(name)] || null;
+}
+
+// pref: 'fav' | 'paused' | null
+export function setRecipePref(state, name, pref) {
+  const prefs = { ...(state.recipePrefs || {}) };
+  if (pref) prefs[recipeKey(name)] = pref; else delete prefs[recipeKey(name)];
+  return { ...state, recipePrefs: prefs };
+}
+
+// Rezepte, die als Gericht taugen (mit Nährwerten – Gewürzmischungen fallen raus),
+// ohne pausierte, Favoriten zuerst.
+export function swapCandidates(state, plan) {
+  return Object.values(plan.recipes)
+    .filter((r) => r.kcal || r.protein)
+    .map((r) => ({ ...r, pref: recipePref(state, r.name) }))
+    .filter((r) => r.pref !== 'paused')
+    .sort((a, b) => (b.pref === 'fav') - (a.pref === 'fav') || a.name.localeCompare(b.name, 'de'));
 }
 
 // dayKey: 'mo'..'so', 'rest' oder null (= Plan des Wochentags)

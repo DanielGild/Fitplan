@@ -3,7 +3,7 @@
 // Neue Versionen sind daher beim übernächsten Öffnen aktiv. Bei größeren Änderungen
 // CACHE hochzählen, dann werden alte Dateien sauber entfernt.
 
-const CACHE = 'fitplan-v3';
+const CACHE = 'fitplan-v6';
 const FILES = [
   './',
   './index.html',

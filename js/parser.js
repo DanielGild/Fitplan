@@ -342,6 +342,8 @@ export function mergePlanText(newRaw, oldRaw) {
   return { raw, kept: [...new Set(kept.map((s) => s.key))] };
 }
 
+export const recipeKey = (name) => norm(name);
+
 export function findRecipe(plan, name) {
   if (!name) return null;
   return plan.recipes[norm(name)] || null;
