@@ -3,6 +3,7 @@ import {
   mergePlanText, SECTION_LABELS, recipeKey,
 } from './parser.js';
 import { scaleRecipeIngredients } from './scale.js';
+import { esc, richText } from './richtext.js';
 import {
   todayKey, addDays, diffDays, weekdayKey, startOfWeek, startOfMonth, addMonths, daysInMonth,
   formatLong, formatShort, formatMonth, formatDate, fromKey,
@@ -36,10 +37,6 @@ const $sheetBody = document.getElementById('sheet-body');
 const $toast = document.getElementById('toast');
 
 // --- Helfer ------------------------------------------------------------------
-
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-}[c]));
 
 const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
@@ -217,7 +214,7 @@ function trainingCard(t, date, editable) {
           <div class="main">
             <div class="title">${esc(e.name)}</div>
             ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
-            ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
+            ${e.note ? `<div class="note">${richText(e.note)}</div>` : ''}
           </div>
         </div>`;
     }
@@ -338,7 +335,7 @@ function plansTraining(plan) {
       <div class="sub">${esc(title)} · ${s.exercises.length} ${s.exercises.length === 1 ? 'Übung' : 'Übungen'}</div></div><span class="chev">›</span></summary>`;
     for (const e of s.exercises) {
       const sub = [e.sets, e.weight, e.note].filter(Boolean).join(' · ');
-      html += `<div class="ex">${esc(e.name)}${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`;
+      html += `<div class="ex">${esc(e.name)}${sub ? `<div class="sub">${richText(sub)}</div>` : ''}</div>`;
     }
     html += '</details>';
   }
@@ -633,6 +630,7 @@ function closeSheet() {
 const FORMAT_HELP = `# Training
 ## Montag – Push
 - Bankdrücken | 4x8 | 60kg | Notiz
+- Pilates | 20 min | [Video](https://www.youtube.com/…)
 ## Mittwoch – Ruhetag
 
 # Ernährung

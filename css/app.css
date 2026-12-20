@@ -341,6 +341,10 @@ details.day .ex { padding: 8px 16px 8px 32px; font-size: 15px; border-top: 0.5px
 details.day .ex .sub { color: var(--muted); font-size: 14px; }
 .today-mark { color: var(--accent); font-size: 13px; font-weight: 600; margin-left: 6px; }
 
+a.link {
+  display: inline-block; padding: 5px 0; font-style: normal; font-weight: 600;
+  color: var(--accent); text-decoration: none;
+}
 .star { color: #ff9f0a; }
 .paused-row .title { color: var(--muted); }
 .pref-bar { display: flex; gap: 8px; margin-top: 14px; }
